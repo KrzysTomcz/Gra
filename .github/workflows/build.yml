@@ -1,0 +1,67 @@
+name: Build AnarchiClicker (.exe)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rozpakuj ZIP z repozytorium
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter *.zip -File | Select-Object -First 1
+          if (-not $zip) {
+            if (Test-Path main.py) {
+              "PROJECT_DIR=$($PWD.Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              Write-Host "Brak ZIP-a, projekt jest już rozpakowany w głównym folderze."
+              exit 0
+            }
+            throw "Nie znaleziono pliku .zip ani main.py w głównym folderze repozytorium."
+          }
+          Write-Host "Rozpakowuję: $($zip.Name)"
+          Expand-Archive -Path $zip.FullName -DestinationPath unpacked -Force
+          $main = Get-ChildItem -Path unpacked -Recurse -Filter main.py |
+            Where-Object { Test-Path (Join-Path $_.DirectoryName "requirements.txt") } |
+            Select-Object -First 1
+          if (-not $main) { throw "W ZIP-ie nie ma main.py razem z requirements.txt." }
+          "PROJECT_DIR=$($main.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Projekt: $($main.DirectoryName)"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Zainstaluj zależności
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Zbuduj .exe
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          pyinstaller --noconfirm --onefile --windowed --name AnarchiClicker --add-data "assets;assets" main.py
+          if (-not (Test-Path dist/AnarchiClicker.exe)) { throw "Brak AnarchiClicker.exe po buildzie." }
+
+      - name: Wyślij .exe jako artefakt
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnarchiClicker-windows
+          path: ${{ env.PROJECT_DIR }}/dist/AnarchiClicker.exe
+
+      - name: Dodaj .exe do Releases (tylko dla tagów v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.PROJECT_DIR }}/dist/AnarchiClicker.exe
